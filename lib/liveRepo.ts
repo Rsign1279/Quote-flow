@@ -38,7 +38,7 @@ export function liveRepo(sb: SupabaseClient, business: { id: string; name: strin
       if (error) fail(error, "Could not log follow-up");
     },
     async setOutcome(estimateId: string, status: Status, closedOn: string | null) {
-      const patch = status === "open" ? { status, closed_on: null } : { status, closed_on: closedOn };
+      const patch = status === "open" ? { status, closed_on: null, next_follow_up_on: closedOn } : { status, closed_on: closedOn };
       const { data, error } = await sb.from("estimates").update(patch).eq("id", estimateId).select("id").single();
       if (error || !data) fail(error, "Could not update status");
     },

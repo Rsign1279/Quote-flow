@@ -90,7 +90,9 @@ export function demoRepo(): Repo {
       const s = load();
       const e = s.estimates.find((x) => x.id === estimateId);
       if (!e) throw new Error("Estimate not found");
-      e.status = status; e.closed_on = status === "open" ? null : closedOn; save(s);
+      e.status = status;
+      if (status === "open") { e.closed_on = null; e.next_follow_up_on = closedOn; } else e.closed_on = closedOn;
+      save(s);
     },
   };
 }

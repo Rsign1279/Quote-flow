@@ -9,7 +9,7 @@ export function todayIn(tz: string, now: Date = new Date()): string {
 }
 
 export function isValidDate(s: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || s < "1900-01-01" || s > "2999-12-31") return false;
   const d = new Date(s + "T00:00:00Z");
   return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
 }
@@ -27,7 +27,14 @@ export function daysBetween(a: string, b: string): number {
 
 /** Parse a user-typed dollar amount into integer cents. Returns null if invalid. */
 export function parseDollarsToCents(raw: string): number | null {
-  const s = raw.trim().replace(/[$,\s]/g, "");
+  let s = raw.trim().replace(/^\$\s*/, "");
+  // Commas allowed only as thousands separators (e.g. 4,500 or 12,500.00).
+  if (s.includes(",")) {
+    if (!/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(s)) return null;
+    s = s.replace(/,/g, "");
+  }
+  if (/^\d+\.$/.test(s)) s = s.slice(0, -1);
+  if (/^\.\d{1,2}$/.test(s)) s = "0" + s;
   if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
   const [whole, frac = ""] = s.split(".");
   if (whole.length > 9) return null;
@@ -50,6 +57,11 @@ export function formatDate(date: string | null): string {
 
 export function formatDateTime(iso: string, tz: string): string {
   return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz });
+}
+
+/** Trim, including zero-width and other invisible characters. */
+export function clean(s: string): string {
+  return s.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").trim();
 }
 
 export function firstName(full: string): string {
@@ -82,11 +94,11 @@ export type FormValues = {
 
 export function validateEstimate(v: FormValues): { errors: Partial<Record<keyof FormValues, string>>; input?: EstimateInput } {
   const errors: Partial<Record<keyof FormValues, string>> = {};
-  const name = v.customer_name.trim(), project = v.project_name.trim();
+  const name = clean(v.customer_name), project = clean(v.project_name);
   if (!name) errors.customer_name = "Customer name is required.";
-  else if (name.length > 120) errors.customer_name = "Keep it under 120 characters.";
+  else if ([...name].length > 120) errors.customer_name = "Keep it under 120 characters.";
   if (!project) errors.project_name = "Project name is required.";
-  else if (project.length > 120) errors.project_name = "Keep it under 120 characters.";
+  else if ([...project].length > 120) errors.project_name = "Keep it under 120 characters.";
   const cents = parseDollarsToCents(v.amount);
   if (!v.amount.trim()) errors.amount = "Amount is required.";
   else if (cents === null) errors.amount = "Enter a dollar amount like 4500 or 4,500.00.";
@@ -95,9 +107,10 @@ export function validateEstimate(v: FormValues): { errors: Partial<Record<keyof 
   const email = v.customer_email.trim();
   if (email && (email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) errors.customer_email = "That email doesn't look right.";
   const phone = v.customer_phone.trim();
-  if (phone && (phone.length > 40 || !/^[0-9+().\-\s]*\d[0-9+().\-\s]*$/.test(phone))) errors.customer_phone = "Use digits, spaces, ( ) - + only.";
+  if (phone && (phone.length > 40 || !/^\+?[0-9().\-\s]*\d[0-9().\-\s]*$/.test(phone))) errors.customer_phone = "Use digits, spaces, ( ) - + only.";
   if (v.notes.length > 2000) errors.notes = "Notes are limited to 2000 characters.";
   if (v.next_follow_up_on && !isValidDate(v.next_follow_up_on)) errors.next_follow_up_on = "Enter a valid date or clear it.";
+  else if (v.next_follow_up_on && isValidDate(v.sent_on) && v.next_follow_up_on < v.sent_on) errors.next_follow_up_on = "Follow-up can't be before the date sent.";
   if (Object.keys(errors).length) return { errors };
   return {
     errors,

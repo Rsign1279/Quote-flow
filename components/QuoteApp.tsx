@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  addDays, daysBetween, dashboard, draftMessage, formatCents, formatDate, formatDateTime, todayIn,
+  addDays, daysBetween, isValidDate, dashboard, draftMessage, formatCents, formatDate, formatDateTime, todayIn,
   todayQueue, validateEstimate, type FormValues,
 } from "@/lib/logic";
 import type { Estimate, FollowUp, Method, Repo, Status } from "@/lib/types";
@@ -43,9 +43,10 @@ export default function QuoteApp({ repo, onSignOut, onResetDemo }: { repo: Repo;
       setLoadError(null);
     } catch (e) {
       setLoadError((e as Error).message);
+      throw new Error("Saved, but couldn't reload. Pull to refresh or try again.");
     }
   }, [repo]);
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => { refresh().catch(() => {}); }, [refresh]);
 
   useEffect(() => {
     if (!toast) return;
@@ -81,7 +82,7 @@ export default function QuoteApp({ repo, onSignOut, onResetDemo }: { repo: Repo;
       <main className="content">
         {loadError && (
           <div className="alert error" role="alert">
-            Couldn&apos;t load estimates: {loadError} <button className="link" onClick={refresh}>Try again</button>
+            Couldn&apos;t load estimates: {loadError} <button className="link" onClick={() => refresh().catch(() => {})}>Try again</button>
           </div>
         )}
         {estimates === null && !loadError ? (
@@ -92,13 +93,13 @@ export default function QuoteApp({ repo, onSignOut, onResetDemo }: { repo: Repo;
           <EstimatesView estimates={estimates} today={today} tz={repo.timezone} />
         ) : view.name === "add" ? (
           <EstimateForm key="add" today={today} onCancel={() => go({ name: "today" })}
-            onSave={async (input) => { const e = await repo.createEstimate(input); await refresh(); notify("Estimate saved"); go({ name: "detail", id: e.id }); }} />
+            onSave={async (input) => { const e = await repo.createEstimate(input); setEstimates((p) => [e, ...(p ?? [])]); notify("Estimate saved"); go({ name: "detail", id: e.id }); refresh().catch(() => {}); }} />
         ) : view.name === "edit" ? (
           (() => {
             const e = estimates.find((x) => x.id === view.id);
             if (!e) return <NotFound />;
             return <EstimateForm key={e.id} today={today} initial={e} onCancel={() => go({ name: "detail", id: e.id })}
-              onSave={async (input) => { await repo.updateEstimate(e.id, input); await refresh(); notify("Changes saved"); go({ name: "detail", id: e.id }); }} />;
+              onSave={async (input) => { const u = await repo.updateEstimate(e.id, input); setEstimates((p) => (p ?? []).map((x) => (x.id === u.id ? u : x))); notify("Changes saved"); go({ name: "detail", id: e.id }); refresh().catch(() => {}); }} />;
           })()
         ) : (
           (() => {
@@ -124,8 +125,8 @@ function NotFound() {
 
 function dueLabel(due: string, today: string) {
   const d = daysBetween(due, today);
-  if (d === 0) return { text: "Due today", cls: "due-today" };
-  if (d > 0) return { text: `${d} day${d === 1 ? "" : "s"} overdue`, cls: "overdue" };
+  if (d === 0) return { text: `Due today · ${formatDate(due)}`, cls: "due-today" };
+  if (d > 0) return { text: `Due ${formatDate(due)} · ${d} day${d === 1 ? "" : "s"} overdue`, cls: "overdue" };
   return { text: `Due ${formatDate(due)}`, cls: "" };
 }
 
@@ -428,7 +429,7 @@ function Detail({ repo, estimate: e, today, onChanged, notify }: {
             <button className="btn lost big" aria-expanded={panel === "lost"} onClick={() => setPanel(panel === "lost" ? "none" : "lost")}>Mark Lost</button>
           </div>
         ) : (
-          <ReopenButton onReopen={async () => { await repo.setOutcome(e.id, "open", null); await onChanged(); notify("Estimate reopened"); }} />
+          <ReopenButton onReopen={async () => { await repo.setOutcome(e.id, "open", today); await onChanged(); notify("Reopened · follow-up due today"); }} />
         )}
         {panel === "log" && e.status === "open" && (
           <LogForm today={today} onCancel={() => setPanel("none")} onSave={async (m, next, note) => {
@@ -439,7 +440,7 @@ function Detail({ repo, estimate: e, today, onChanged, notify }: {
           }} />
         )}
         {(panel === "won" || panel === "lost") && e.status === "open" && (
-          <CloseForm status={panel} today={today} sentOn={e.sent_on} onCancel={() => setPanel("none")} onSave={async (date) => {
+          <CloseForm status={panel} today={today} minDate={[e.sent_on, e.last_contacted_at ? todayIn(repo.timezone, new Date(e.last_contacted_at)) : ""].sort().at(-1)!} onCancel={() => setPanel("none")} onSave={async (date) => {
             await repo.setOutcome(e.id, panel, date);
             await onChanged();
             setPanel("none");
@@ -493,7 +494,8 @@ function LogForm({ today, onSave, onCancel }: { today: string; onSave: (m: Metho
     ev.preventDefault();
     if (saving) return;
     if (!method) return setErr("Choose how you reached out.");
-    if (next && !/^\d{4}-\d{2}-\d{2}$/.test(next)) return setErr("Enter a valid next follow-up date or clear it.");
+    if (next && !isValidDate(next)) return setErr("Enter a valid next follow-up date or clear it.");
+    if (next && next < today) return setErr("Next follow-up can't be in the past.");
     if (note.length > 2000) return setErr("Note is limited to 2000 characters.");
     setSaving(true); setErr(null);
     try { await onSave(method, next || null, note.trim() || null); } catch (x) { setErr((x as Error).message); setSaving(false); }
@@ -532,22 +534,23 @@ function LogForm({ today, onSave, onCancel }: { today: string; onSave: (m: Metho
   );
 }
 
-function CloseForm({ status, today, sentOn, onSave, onCancel }: { status: "won" | "lost"; today: string; sentOn: string; onSave: (d: string) => Promise<void>; onCancel: () => void }) {
-  const [date, setDate] = useState(today);
+function CloseForm({ status, today, minDate, onSave, onCancel }: { status: "won" | "lost"; today: string; minDate: string; onSave: (d: string) => Promise<void>; onCancel: () => void }) {
+  const [date, setDate] = useState(minDate > today ? minDate : today);
   const [err, setErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   async function submit(ev: React.FormEvent) {
     ev.preventDefault();
     if (saving) return;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return setErr("Enter the date it closed.");
-    if (date < sentOn) return setErr("Closed date can't be before the estimate was sent.");
+    if (!isValidDate(date)) return setErr("Enter the date it closed.");
+    if (date > today && minDate <= today) return setErr("Closed date can't be in the future.");
+    if (date < minDate) return setErr(`Closed date can't be before ${formatDate(minDate)} (date sent or last logged follow-up).`);
     setSaving(true); setErr(null);
     try { await onSave(date); } catch (x) { setErr((x as Error).message); setSaving(false); }
   }
   return (
     <form className="subform" onSubmit={submit} noValidate>
       <label htmlFor="close-date">Date closed</label>
-      <input id="close-date" className="input" type="date" min={sentOn} value={date} onChange={(e) => setDate(e.target.value)} />
+      <input id="close-date" className="input" type="date" min={minDate} max={today} value={date} onChange={(e) => setDate(e.target.value)} />
       {err && <div className="alert error" role="alert">{err}</div>}
       <div className="actions">
         <button type="button" className="btn" onClick={onCancel} disabled={saving}>Cancel</button>

@@ -77,10 +77,16 @@ begin
       new.follow_up_count := old.follow_up_count;
     end if;
     new.business_id := old.business_id; new.created_by := old.created_by; new.created_at := old.created_at;
+    -- A closed date can't precede the last logged follow-up (keeps "Won after a logged follow-up" honest).
+    if new.status <> 'open' and new.last_contacted_at is not null and new.closed_on <
+       (new.last_contacted_at at time zone coalesce((select b.timezone from public.businesses b where b.id = new.business_id), 'America/Chicago'))::date then
+      raise exception 'Closed date can''t be before the last logged follow-up' using errcode = '23514';
+    end if;
   end if;
   new.updated_at := now();
   return new;
 end $$;
+revoke all on function public.estimates_guard() from public, anon, authenticated;
 create trigger estimates_guard before insert or update on public.estimates
   for each row execute function public.estimates_guard();
 
@@ -117,7 +123,7 @@ grant update (customer_name, project_name, amount_cents, sent_on, customer_email
 
 -- Atomically record a contact and reschedule (or clear) the next follow-up.
 create or replace function public.log_follow_up(
-  p_estimate_id uuid, p_method public.contact_method, p_next_follow_up_on date, p_note text default null)
+  p_estimate_id uuid, p_method public.contact_method, p_next_follow_up_on date default null, p_note text default null)
 returns public.follow_ups language plpgsql security definer set search_path = '' as $$
 declare e public.estimates; f public.follow_ups;
 begin
