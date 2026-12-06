@@ -1,0 +1,110 @@
+import type { Estimate, EstimateInput } from "./types";
+
+/** Today's calendar date (YYYY-MM-DD) in the given IANA timezone. */
+export function todayIn(tz: string, now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" })
+    .formatToParts(now);
+  const get = (t: string) => parts.find((p) => p.type === t)!.value;
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+export function isValidDate(s: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(s + "T00:00:00Z");
+  return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/** Pure calendar arithmetic on YYYY-MM-DD strings (no timezone drift). */
+export function addDays(date: string, days: number): string {
+  const d = new Date(date + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+export function daysBetween(a: string, b: string): number {
+  return Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400000);
+}
+
+/** Parse a user-typed dollar amount into integer cents. Returns null if invalid. */
+export function parseDollarsToCents(raw: string): number | null {
+  const s = raw.trim().replace(/[$,\s]/g, "");
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+  const [whole, frac = ""] = s.split(".");
+  if (whole.length > 9) return null;
+  const cents = Number(whole) * 100 + Number((frac + "00").slice(0, 2));
+  return cents > 0 ? cents : null;
+}
+
+export function formatCents(cents: number, opts: { whole?: boolean } = {}): string {
+  const whole = opts.whole ?? cents % 100 === 0;
+  return (cents / 100).toLocaleString("en-US", {
+    style: "currency", currency: "USD",
+    minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: whole ? 0 : 2,
+  });
+}
+
+export function formatDate(date: string | null): string {
+  if (!date) return "—";
+  return new Date(date + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+}
+
+export function formatDateTime(iso: string, tz: string): string {
+  return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz });
+}
+
+export function firstName(full: string): string {
+  return full.trim().split(/\s+/)[0] ?? "";
+}
+
+export function draftMessage(e: Pick<Estimate, "customer_name" | "project_name">): string {
+  return `Hi ${firstName(e.customer_name)}, just checking in on the estimate for your ${e.project_name.trim()}. Happy to answer any questions or talk through the options. Are you still considering the project?`;
+}
+
+/** Open estimates with a follow-up due today or earlier; oldest due first. */
+export function todayQueue(list: Estimate[], today: string): Estimate[] {
+  return list
+    .filter((e) => e.status === "open" && e.next_follow_up_on !== null && e.next_follow_up_on <= today)
+    .sort((a, b) => (a.next_follow_up_on! < b.next_follow_up_on! ? -1 : a.next_follow_up_on! > b.next_follow_up_on! ? 1 : a.sent_on.localeCompare(b.sent_on)));
+}
+
+export function dashboard(list: Estimate[], today: string) {
+  const open = list.filter((e) => e.status === "open");
+  const month = today.slice(0, 7);
+  const wonAfter = list.filter((e) => e.status === "won" && e.closed_on?.slice(0, 7) === month && e.follow_up_count > 0);
+  const sum = (xs: Estimate[]) => xs.reduce((s, e) => s + e.amount_cents, 0);
+  return { openCount: open.length, openCents: sum(open), wonAfterCount: wonAfter.length, wonAfterCents: sum(wonAfter) };
+}
+
+export type FormValues = {
+  customer_name: string; project_name: string; amount: string; sent_on: string;
+  customer_email: string; customer_phone: string; notes: string; next_follow_up_on: string;
+};
+
+export function validateEstimate(v: FormValues): { errors: Partial<Record<keyof FormValues, string>>; input?: EstimateInput } {
+  const errors: Partial<Record<keyof FormValues, string>> = {};
+  const name = v.customer_name.trim(), project = v.project_name.trim();
+  if (!name) errors.customer_name = "Customer name is required.";
+  else if (name.length > 120) errors.customer_name = "Keep it under 120 characters.";
+  if (!project) errors.project_name = "Project name is required.";
+  else if (project.length > 120) errors.project_name = "Keep it under 120 characters.";
+  const cents = parseDollarsToCents(v.amount);
+  if (!v.amount.trim()) errors.amount = "Amount is required.";
+  else if (cents === null) errors.amount = "Enter a dollar amount like 4500 or 4,500.00.";
+  if (!v.sent_on) errors.sent_on = "Date sent is required.";
+  else if (!isValidDate(v.sent_on)) errors.sent_on = "Enter a valid date.";
+  const email = v.customer_email.trim();
+  if (email && (email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) errors.customer_email = "That email doesn't look right.";
+  const phone = v.customer_phone.trim();
+  if (phone && (phone.length > 40 || !/^[0-9+().\-\s]*\d[0-9+().\-\s]*$/.test(phone))) errors.customer_phone = "Use digits, spaces, ( ) - + only.";
+  if (v.notes.length > 2000) errors.notes = "Notes are limited to 2000 characters.";
+  if (v.next_follow_up_on && !isValidDate(v.next_follow_up_on)) errors.next_follow_up_on = "Enter a valid date or clear it.";
+  if (Object.keys(errors).length) return { errors };
+  return {
+    errors,
+    input: {
+      customer_name: name, project_name: project, amount_cents: cents!, sent_on: v.sent_on,
+      customer_email: email || null, customer_phone: phone || null, notes: v.notes.trim() || null,
+      next_follow_up_on: v.next_follow_up_on || null,
+    },
+  };
+}
