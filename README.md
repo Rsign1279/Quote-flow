@@ -13,8 +13,11 @@ Stack: **Next.js 16 (App Router)** · **Supabase Auth + Postgres with Row Level 
 - **Add estimate**: customer, project, amount (USD, stored as integer cents), date sent. Optional email,
   phone, notes. First follow-up defaults to *sent + 3 calendar days*; edit or clear it.
 - **Estimates**: search by customer or project; filter Open / Won / Lost / All.
-- **Estimate detail**: editable draft message + "Copy message" (copying changes nothing); "Log follow-up"
-  (email / text / call + next date or none); follow-up history; Mark Won / Lost with closed date; Reopen.
+- **Estimate detail**: editable draft message whose wording changes after each logged follow-up. "Open in Texts" /
+  "Open in Email" hand it to the owner's own app and get the log form ready; "Copy message" is the fallback.
+  None of these log anything until the follow-up is saved. "Log follow-up"
+  (email / text / call + next date or none); follow-up history; Mark Won / Lost with closed date; Reopen;
+  Delete (with confirmation, for mistakes and duplicates).
 - Due dates use the business's local calendar date (`businesses.timezone`, default `America/Chicago`).
 - **Try demo**: `/demo` uses fictional customers stored only in the browser's localStorage — it never
   talks to the database, so it can't mix with real records.
@@ -30,6 +33,11 @@ Stack: **Next.js 16 (App Router)** · **Supabase Auth + Postgres with Row Level 
   `business_id`, status on insert, …).
 - `anon` has no table access. `/app` is gated by `proxy.ts` and a server-side session check.
 - Public sign-ups are disabled; the owner account is created by an admin (below).
+
+## Demo-only deployment (no database)
+
+Import the repo into Vercel and deploy with **no environment variables**. The landing page and `/demo` work, and
+sign-in is hidden. To turn on real accounts later, follow the setup below, add the two variables and redeploy.
 
 ## Setup: pilot owner account
 
@@ -66,6 +74,7 @@ Create a local owner the same way (Studio at http://127.0.0.1:54323 or the admin
 
 ```bash
 npm run typecheck && npm run lint && npm test   # unit tests: money, dates, queue, metrics, validation
+node tests/demo.e2e.mjs                         # Browser checks in demo mode; no database. Build and start without env vars
 node tests/e2e.mjs                              # Playwright acceptance flow against a running app + local Supabase
 ```
 

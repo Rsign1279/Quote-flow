@@ -27,6 +27,11 @@ export function liveRepo(sb: SupabaseClient, business: { id: string; name: strin
       if (error || !data) fail(error, "Could not save changes");
       return data as Estimate;
     },
+    async deleteEstimate(id: string) {
+      // follow_ups rows go with it (on delete cascade). .single() turns "no row deleted" into an error.
+      const { data, error } = await sb.from("estimates").delete().eq("id", id).select("id").single();
+      if (error || !data) fail(error, "Could not delete estimate");
+    },
     async listFollowUps(estimateId: string) {
       const { data, error } = await sb.from("follow_ups").select("id,estimate_id,method,note,next_follow_up_on,contacted_at")
         .eq("estimate_id", estimateId).order("contacted_at", { ascending: false });

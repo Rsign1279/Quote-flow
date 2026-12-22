@@ -68,8 +68,23 @@ export function firstName(full: string): string {
   return full.trim().split(/\s+/)[0] ?? "";
 }
 
-export function draftMessage(e: Pick<Estimate, "customer_name" | "project_name">): string {
-  return `Hi ${firstName(e.customer_name)}, just checking in on the estimate for your ${e.project_name.trim()}. Happy to answer any questions or talk through the options. Are you still considering the project?`;
+/** Default check-in text. The wording changes with each logged follow-up so a customer never gets the same message twice in a row. */
+export function draftMessage(e: Pick<Estimate, "customer_name" | "project_name"> & { follow_up_count?: number }): string {
+  const hi = `Hi ${firstName(e.customer_name)},`, project = e.project_name.trim(), n = e.follow_up_count ?? 0;
+  if (n === 0) return `${hi} just checking in on the estimate for your ${project}. Happy to answer any questions or talk through the options. Are you still considering the project?`;
+  if (n === 1) return `${hi} following up on the estimate for your ${project}. Is there anything you'd like me to explain or change? If the timing isn't right, just let me know.`;
+  return `${hi} I don't want to keep nudging you about the estimate for your ${project}. Should I keep it open, or close it out for now? Either is fine, and you can always reach out later.`;
+}
+
+/** Opens the phone's text app with the message filled in. The "?&body=" form works on both iOS and Android. */
+export function smsLink(phone: string, body: string): string {
+  return `sms:${phone.replace(/[^\d+]/g, "")}?&body=${encodeURIComponent(body)}`;
+}
+
+/** Opens the default email app with recipient, subject and message filled in. */
+export function mailLink(email: string, projectName: string, body: string): string {
+  const to = encodeURIComponent(email).replace(/%40/g, "@");
+  return `mailto:${to}?subject=${encodeURIComponent(`Your ${projectName.trim()} estimate`)}&body=${encodeURIComponent(body.replace(/\r?\n/g, "\r\n"))}`;
 }
 
 /** Open estimates with a follow-up due today or earlier; oldest due first. */
