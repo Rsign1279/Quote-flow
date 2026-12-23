@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  addDays, daysBetween, isValidDate, dashboard, draftMessage, formatCents, formatDate, formatDateTime, todayIn,
-  todayQueue, validateEstimate, type FormValues,
+  addDays, daysBetween, isValidDate, dashboard, draftMessage, formatCents, formatDate, formatDateTime, mailLink, smsLink,
+  todayIn, todayQueue, validateEstimate, type FormValues,
 } from "@/lib/logic";
 import type { Estimate, FollowUp, Method, Repo, Status } from "@/lib/types";
 
@@ -105,7 +105,13 @@ export default function QuoteApp({ repo, onSignOut, onResetDemo }: { repo: Repo;
           (() => {
             const e = estimates.find((x) => x.id === view.id);
             if (!e) return <NotFound />;
-            return <Detail key={e.id} repo={repo} estimate={e} today={today} onChanged={refresh} notify={notify} />;
+            return <Detail key={e.id} repo={repo} estimate={e} today={today} onChanged={refresh} notify={notify}
+              onDelete={async () => {
+                await repo.deleteEstimate(e.id);
+                go({ name: "estimates" }); setView({ name: "estimates" });
+                setEstimates((p) => (p ?? []).filter((x) => x.id !== e.id));
+                notify("Estimate deleted"); refresh().catch(() => {});
+              }} />;
           })()
         )}
       </main>
@@ -359,14 +365,15 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-function Detail({ repo, estimate: e, today, onChanged, notify }: {
-  repo: Repo; estimate: Estimate; today: string; onChanged: () => Promise<void>; notify: (m: string) => void;
+function Detail({ repo, estimate: e, today, onChanged, notify, onDelete }: {
+  repo: Repo; estimate: Estimate; today: string; onChanged: () => Promise<void>; notify: (m: string) => void; onDelete: () => Promise<void>;
 }) {
   const [history, setHistory] = useState<FollowUp[] | null>(null);
   const [histError, setHistError] = useState<string | null>(null);
   const [draft, setDraft] = useState(() => draftMessage(e));
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [panel, setPanel] = useState<"none" | "log" | "won" | "lost">("none");
+  const [logMethod, setLogMethod] = useState<Method | null>(null);
 
   const loadHistory = useCallback(async () => {
     try { setHistory(await repo.listFollowUps(e.id)); setHistError(null); } catch (err) { setHistError((err as Error).message); }
@@ -374,6 +381,8 @@ function Detail({ repo, estimate: e, today, onChanged, notify }: {
   useEffect(() => { loadHistory(); }, [loadHistory]);
 
   const due = e.status === "open" && e.next_follow_up_on ? dueLabel(e.next_follow_up_on, today) : null;
+  // Opening the text/email app logs nothing; it just has the log form ready for when the owner comes back.
+  const sending = (m: Method) => { setLogMethod(m); setPanel("log"); };
 
   return (
     <>
@@ -406,16 +415,23 @@ function Detail({ repo, estimate: e, today, onChanged, notify }: {
           <h2>Follow-up message</h2>
           <label htmlFor="draft" className="sr-only">Message draft</label>
           <textarea id="draft" className="input" rows={4} value={draft} onChange={(ev) => { setDraft(ev.target.value); setCopyState("idle"); }} />
+          {(e.customer_phone || e.customer_email) && (
+            <div className="actions">
+              {e.customer_phone && <a className="btn primary" href={smsLink(e.customer_phone, draft)} onClick={() => sending("text")}>Open in Texts</a>}
+              {e.customer_email && <a className={`btn${e.customer_phone ? "" : " primary"}`} href={mailLink(e.customer_email, e.project_name, draft)} onClick={() => sending("email")}>Open in Email</a>}
+            </div>
+          )}
           <div className="actions">
             <button className="btn" onClick={() => { setDraft(draftMessage(e)); setCopyState("idle"); }}>Reset text</button>
-            <button className="btn primary" onClick={async () => setCopyState((await copyText(draft)) ? "copied" : "failed")}>
+            <button className={`btn${e.customer_phone || e.customer_email ? "" : " primary"}`} onClick={async () => setCopyState((await copyText(draft)) ? "copied" : "failed")}>
               {copyState === "copied" ? "✓ Copied" : "Copy message"}
             </button>
           </div>
           <p className="hint" role="status">
             {copyState === "copied" ? "Copied. Paste it into your email or text app — then log the follow-up below once you've sent it."
               : copyState === "failed" ? "Couldn't copy automatically. Select the text above and copy it manually."
-              : "Copying doesn't log anything. Use “Log follow-up” after you reach out."}
+              : e.customer_phone || e.customer_email ? "Nothing is logged until you save a follow-up below."
+              : <>Copying doesn&apos;t log anything. <a href={`#edit/${e.id}`}>Add a phone or email</a> to open this message ready to send.</>}
           </p>
         </section>
       )}
@@ -424,7 +440,7 @@ function Detail({ repo, estimate: e, today, onChanged, notify }: {
         <h2>Actions</h2>
         {e.status === "open" ? (
           <div className="action-grid">
-            <button className="btn primary big" aria-expanded={panel === "log"} onClick={() => setPanel(panel === "log" ? "none" : "log")}>Log follow-up</button>
+            <button className="btn primary big" aria-expanded={panel === "log"} onClick={() => { setLogMethod(null); setPanel(panel === "log" ? "none" : "log"); }}>Log follow-up</button>
             <button className="btn won big" aria-expanded={panel === "won"} onClick={() => setPanel(panel === "won" ? "none" : "won")}>Mark Won</button>
             <button className="btn lost big" aria-expanded={panel === "lost"} onClick={() => setPanel(panel === "lost" ? "none" : "lost")}>Mark Lost</button>
           </div>
@@ -432,10 +448,11 @@ function Detail({ repo, estimate: e, today, onChanged, notify }: {
           <ReopenButton onReopen={async () => { await repo.setOutcome(e.id, "open", today); await onChanged(); notify("Reopened · follow-up due today"); }} />
         )}
         {panel === "log" && e.status === "open" && (
-          <LogForm today={today} onCancel={() => setPanel("none")} onSave={async (m, next, note) => {
+          <LogForm key={logMethod ?? "none"} today={today} initialMethod={logMethod} onCancel={() => setPanel("none")} onSave={async (m, next, note) => {
             await repo.logFollowUp(e.id, m, next, note);
             await Promise.all([onChanged(), loadHistory()]);
             setPanel("none");
+            setDraft(draftMessage({ ...e, follow_up_count: e.follow_up_count + 1 })); setCopyState("idle");
             notify(next ? `Follow-up logged · next on ${formatDate(next)}` : "Follow-up logged");
           }} />
         )}
@@ -466,7 +483,29 @@ function Detail({ repo, estimate: e, today, onChanged, notify }: {
             </ol>
           )}
       </section>
+
+      <DeleteButton name={e.customer_name} onDelete={onDelete} />
     </>
+  );
+}
+
+function DeleteButton({ name, onDelete }: { name: string; onDelete: () => Promise<void> }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (!confirming) return <button className="btn ghost block" onClick={() => setConfirming(true)}>Delete estimate</button>;
+  return (
+    <section className="card" aria-label="Confirm delete">
+      <h2>Delete the estimate for {name}?</h2>
+      <p>This permanently removes it and its follow-up history. Use it for mistakes and duplicates. If the customer said no, mark it Lost instead so your records stay accurate.</p>
+      {err && <div className="alert error" role="alert">Not deleted: {err}</div>}
+      <div className="actions">
+        <button className="btn" disabled={busy} onClick={() => { setConfirming(false); setErr(null); }}>Keep it</button>
+        <button className="btn lost" disabled={busy} onClick={async () => { setBusy(true); setErr(null); try { await onDelete(); } catch (x) { setErr((x as Error).message); setBusy(false); } }}>
+          {busy ? "Deleting…" : "Delete permanently"}
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -483,8 +522,8 @@ function ReopenButton({ onReopen }: { onReopen: () => Promise<void> }) {
   );
 }
 
-function LogForm({ today, onSave, onCancel }: { today: string; onSave: (m: Method, next: string | null, note: string | null) => Promise<void>; onCancel: () => void }) {
-  const [method, setMethod] = useState<Method | null>(null);
+function LogForm({ today, initialMethod, onSave, onCancel }: { today: string; initialMethod: Method | null; onSave: (m: Method, next: string | null, note: string | null) => Promise<void>; onCancel: () => void }) {
+  const [method, setMethod] = useState<Method | null>(initialMethod);
   const [next, setNext] = useState(addDays(today, 7));
   const [note, setNote] = useState("");
   const [err, setErr] = useState<string | null>(null);

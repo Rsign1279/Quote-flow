@@ -73,6 +73,13 @@ export function demoRepo(): Repo {
       if (!e) throw new Error("Estimate not found");
       Object.assign(e, input); save(s); return e;
     },
+    async deleteEstimate(id: string) {
+      const s = load();
+      if (!s.estimates.some((x) => x.id === id)) throw new Error("Estimate not found");
+      s.estimates = s.estimates.filter((x) => x.id !== id);
+      s.followUps = s.followUps.filter((f) => f.estimate_id !== id);
+      save(s);
+    },
     async listFollowUps(estimateId: string) {
       return load().followUps.filter((f) => f.estimate_id === estimateId).sort((a, b) => b.contacted_at.localeCompare(a.contacted_at));
     },

@@ -47,5 +47,7 @@ export interface Repo {
   updateEstimate(id: string, input: EstimateInput): Promise<Estimate>;
   listFollowUps(estimateId: string): Promise<FollowUp[]>;
   logFollowUp(estimateId: string, method: Method, next: string | null, note: string | null): Promise<void>;
+  /** Permanently removes the estimate and its follow-up history. */
+  deleteEstimate(id: string): Promise<void>;
   setOutcome(estimateId: string, status: Status, closedOn: string | null): Promise<void>;
 }

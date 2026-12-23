@@ -1,7 +1,7 @@
 // Run with: npm test  (uses Node's built-in TS type stripping)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { addDays, parseDollarsToCents, todayIn, todayQueue, dashboard, draftMessage, validateEstimate, isValidDate } from "../lib/logic.ts";
+import { addDays, parseDollarsToCents, todayIn, todayQueue, dashboard, draftMessage, smsLink, mailLink, validateEstimate, isValidDate } from "../lib/logic.ts";
 
 test("money parsing to integer cents", () => {
   assert.equal(parseDollarsToCents("4500"), 450000);
@@ -44,6 +44,26 @@ test("dashboard metrics", () => {
 test("draft message", () => {
   assert.equal(draftMessage({ customer_name: "  Dana  Whitfield", project_name: "cedar fence" }),
     "Hi Dana, just checking in on the estimate for your cedar fence. Happy to answer any questions or talk through the options. Are you still considering the project?");
+});
+
+test("draft wording changes with each logged follow-up", () => {
+  const drafts = [0, 1, 2, 5].map((n) => draftMessage({ customer_name: "Dana Whitfield", project_name: "cedar fence", follow_up_count: n }));
+  assert.equal(new Set(drafts.slice(0, 3)).size, 3);
+  assert.equal(drafts[2], drafts[3]);
+  for (const d of drafts) assert.ok(d.startsWith("Hi Dana,") && d.includes("your cedar fence"), d);
+});
+
+test("send links carry the exact message", () => {
+  const body = "Hi Dana, 50% off & free #stain? Yes!\nThanks";
+  const sms = smsLink("+1 (555) 010-2233", body);
+  assert.ok(sms.startsWith("sms:+15550102233?&body="));
+  assert.equal(decodeURIComponent(sms.split("body=")[1]), body);
+  const mail = new URL(mailLink("dana+quotes@example.com", " deck & rail ", body));
+  assert.equal(decodeURIComponent(mail.pathname), "dana+quotes@example.com");
+  assert.equal(mail.searchParams.get("subject"), "Your deck & rail estimate");
+  assert.equal(mail.searchParams.get("body"), body.replace("\n", "\r\n"));
+  // An address can't smuggle in extra recipients or headers.
+  assert.ok(!mailLink("a@b.co?bcc=x@y.co", "p", "b").includes("?bcc"));
 });
 
 test("form validation", () => {
